@@ -51,6 +51,10 @@ class ResearchQuestionCreateRequest(BaseModel):
     theme: str = Field(min_length=1, max_length=300)
     question: str = Field(min_length=1, max_length=2000)
     sub_questions: list[str] = Field(default_factory=list)
+    hypotheses: list[str] = Field(default_factory=list)
+    expected_contributions: list[str] = Field(default_factory=list)
+    risks: list[str] = Field(default_factory=list)
+    plan_b: str | None = Field(default=None, max_length=2000)
     success_criteria: list[str] = Field(default_factory=list)
     target_metrics: list[TargetMetricItem] = Field(default_factory=list)
     constraints: list[str] = Field(default_factory=list)
@@ -97,6 +101,9 @@ class TicketDeliverableSchema(BaseModel):
     baseline_execution: dict[str, Any] | None = None
     stage_execution: dict[str, Any] | None = None
     innovation_proposal: dict[str, Any] | None = None
+    experiment_run_id: str | None = None
+    anomalies: list[dict[str, Any]] = Field(default_factory=list)
+    grounded_tables: dict[str, str] | None = None
 
 
 class DeepResearchLaunchRequest(BaseModel):

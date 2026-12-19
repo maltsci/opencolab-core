@@ -1,4 +1,4 @@
-import { ArrowLeftOutlined, DeleteOutlined, FolderOutlined, PlusOutlined, RedoOutlined, UploadOutlined, WarningOutlined } from '@ant-design/icons';
+import { ArrowLeftOutlined, BookOutlined, DeleteOutlined, FolderOutlined, PlusOutlined, RedoOutlined, TableOutlined, UploadOutlined, WarningOutlined } from '@ant-design/icons';
 import { Button, Empty, Form, Input, InputNumber, List, Modal, Popconfirm, Radio, Space, Table, Tag, Tooltip, Typography, Upload, message, theme } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import { useEffect, useState } from 'react';
@@ -6,6 +6,8 @@ import { useTranslation } from 'react-i18next';
 import { useNavigate, useParams } from 'react-router-dom';
 
 import { ProcessingStatusTag, PublicationStatusTag, VisibilityTag } from '../components/library/AssetTags';
+import BibImportModal from '../components/library/BibImportModal';
+import LiteratureMatrixDrawer from '../components/library/LiteratureMatrixDrawer';
 import { formatDateTime } from '../components/library/library-utils';
 import PageContainer from '../components/library/PageContainer';
 import SectionCard from '../components/ui/SectionCard';
@@ -42,6 +44,8 @@ export default function ProjectAssets({ embedded = false }: { embedded?: boolean
   const [showCollectionModal, setShowCollectionModal] = useState(false);
   const [collectionName, setCollectionName] = useState('');
   const [creatingCollection, setCreatingCollection] = useState(false);
+  const [matrixOpen, setMatrixOpen] = useState(false);
+  const [bibImportOpen, setBibImportOpen] = useState(false);
 
   const loadAssets = () => {
     if (!projectId) return;
@@ -488,7 +492,7 @@ export default function ProjectAssets({ embedded = false }: { embedded?: boolean
   const content = (
     <>
       <Space orientation="vertical" style={{ width: '100%' }} size="middle">
-        <div>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
           <Input.Search
             allowClear
             placeholder={t('library.searchProjectPlaceholder')}
@@ -501,6 +505,22 @@ export default function ProjectAssets({ embedded = false }: { embedded?: boolean
               if (!value.trim()) setProjectSearchResults(null);
             }}
           />
+          {projectId && (
+            <Space wrap size={8}>
+              <Button
+                icon={<BookOutlined />}
+                onClick={() => setBibImportOpen(true)}
+              >
+                {t('bibliography.importBtn')}
+              </Button>
+              <Button
+                icon={<TableOutlined />}
+                onClick={() => setMatrixOpen(true)}
+              >
+                {t('literatureMatrix.openMatrixBtn')}
+              </Button>
+            </Space>
+          )}
         </div>
         {projectSearchResults ? (
           <Space orientation="vertical" style={{ width: '100%' }} size="middle">
@@ -653,6 +673,24 @@ export default function ProjectAssets({ embedded = false }: { embedded?: boolean
           autoFocus
         />
       </Modal>
+      {projectId && (
+        <>
+          <LiteratureMatrixDrawer
+            projectId={projectId}
+            open={matrixOpen}
+            onClose={() => setMatrixOpen(false)}
+          />
+          <BibImportModal
+            projectId={projectId}
+            open={bibImportOpen}
+            onCancel={() => setBibImportOpen(false)}
+            onImported={() => {
+              setBibImportOpen(false);
+              loadAssets();
+            }}
+          />
+        </>
+      )}
     </>
   );
 

@@ -1,5 +1,5 @@
-import { ArrowLeftOutlined, RobotOutlined } from '@ant-design/icons';
-import { Badge, Button, Result, Space, Spin, Tabs, Tag, theme } from 'antd';
+import { ArrowLeftOutlined, RobotOutlined, SettingOutlined } from '@ant-design/icons';
+import { Badge, Button, Drawer, Result, Space, Spin, Tabs, Tag } from 'antd';
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
@@ -7,6 +7,7 @@ import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import PageContainer from '../components/library/PageContainer';
 import ProjectActivityTab from '../components/project/ProjectActivityTab';
 import ProjectConfigPanel from '../components/project/ProjectConfigPanel';
+import ProjectExperimentsTab from '../components/project/experiments/ProjectExperimentsTab';
 import ProjectPlansTab from '../components/project/ProjectPlansTab';
 import ProjectSuperagentTab from '../components/project/ProjectSuperagentTab';
 import ProjectTasksTab from '../components/project/ProjectTasksTab';
@@ -16,11 +17,10 @@ import { useAuth } from '../hooks/useAuth';
 import apiClient from '../services/api-client';
 import type { Project, ProjectTodosResponse } from '../types/project';
 
-const VALID_TABS = ['overview', 'plans', 'tasks', 'activity', 'assets'];
+const VALID_TABS = ['overview', 'experiments', 'plans', 'tasks', 'activity', 'assets'];
 
 export default function ProjectHome() {
   const { t } = useTranslation();
-  const { token } = theme.useToken();
   const { user } = useAuth();
   const navigate = useNavigate();
   const { projectId } = useParams();
@@ -30,6 +30,7 @@ export default function ProjectHome() {
   const [notFound, setNotFound] = useState(false);
   const [todosCount, setTodosCount] = useState(0);
   const [activityRefreshKey, setActivityRefreshKey] = useState(0);
+  const [settingsOpen, setSettingsOpen] = useState(false);
 
   const tabParam = searchParams.get('tab');
   const activeTab = tabParam && VALID_TABS.includes(tabParam) ? tabParam : 'overview';
@@ -94,14 +95,28 @@ export default function ProjectHome() {
   return (
     <PageContainer
       title={project.name}
+      titleExtra={project.archived ? <Tag style={{ marginLeft: 8 }}>{t('project.archived')}</Tag> : null}
+      description={project.description || undefined}
       extra={(
-        <Space>
-          {project.archived && <Tag>{t('project.archived')}</Tag>}
+        <Space wrap>
           <Button
             icon={<RobotOutlined />}
             onClick={() => navigate(`/assistant?project=${encodeURIComponent(project.id)}`)}
           >
             {t('projectHome.openAssistant')}
+          </Button>
+          <Button
+            icon={<SettingOutlined />}
+            onClick={() => setSettingsOpen(true)}
+          >
+            <Space size={6}>
+              <span>{t('projectHome.openSettings')}</span>
+              <Badge
+                count={project.member_count}
+                size="small"
+                style={{ backgroundColor: '#f0f0f0', color: 'rgba(0, 0, 0, 0.65)', boxShadow: 'none' }}
+              />
+            </Space>
           </Button>
           <Button icon={<ArrowLeftOutlined />} onClick={() => navigate('/')}>
             {t('projectHome.backToProjects')}
@@ -109,112 +124,118 @@ export default function ProjectHome() {
         </Space>
       )}
     >
-      <div style={{ display: 'flex', gap: 24, flexWrap: 'wrap', alignItems: 'flex-start' }}>
-        <div style={{ flex: '1.8 1 520px', minWidth: 0, overflow: 'hidden' }}>
-          <Tabs
-            activeKey={activeTab}
-            onChange={(key) => setSearchParams({ tab: key }, { replace: true })}
-            items={[
-              {
-                key: 'overview',
-                label: t('projectHome.tabSuperagentOverview'),
-                children: (
-                  <ProjectSuperagentTab
-                    project={project}
-                    canManage={canManage}
-                    initialTicketId={ticketParam}
-                    initialStage={stageParam}
-                    onClearDeepLink={() =>
-                      setSearchParams({ tab: 'overview' }, { replace: true })
-                    }
-                    onWorkspaceChanged={handleWorkspaceChanged}
-                  />
-                ),
-              },
-              {
-                key: 'plans',
-                label: (
-                  <Space size={6}>
-                    <span>{t('projectHome.tabPlans')}</span>
-                    {todosCount > 0 && <Badge count={todosCount} size="small" />}
-                  </Space>
-                ),
-                children: (
-                  <ProjectPlansTab
-                    project={project}
-                    canManage={canManage}
-                    onOpenTicket={(ticketId) =>
-                      setSearchParams(
-                        { tab: 'overview', ticket: ticketId },
-                        { replace: true },
-                      )
-                    }
-                    onOpenStage={(stage) =>
-                      setSearchParams(
-                        { tab: 'overview', stage },
-                        { replace: true },
-                      )
-                    }
-                    onTodosChanged={handleWorkspaceChanged}
-                  />
-                ),
-              },
-              {
-                key: 'tasks',
-                label: t('projectHome.tabSessions'),
-                children: (
-                  <ProjectTasksTab
-                    project={project}
-                    onOpenTicket={(ticketId) =>
-                      setSearchParams(
-                        { tab: 'overview', ticket: ticketId },
-                        { replace: true },
-                      )
-                    }
-                    onPrecipitated={handleWorkspaceChanged}
-                  />
-                ),
-              },
-              {
-                key: 'activity',
-                label: t('projectHome.tabActivity'),
-                children: (
-                  <ProjectActivityTab
-                    project={project}
-                    refreshKey={activityRefreshKey}
-                    onSelectTicket={(ticketId) =>
-                      setSearchParams(
-                        { tab: 'overview', ticket: ticketId },
-                        { replace: true },
-                      )
-                    }
-                  />
-                ),
-              },
-              {
-                key: 'assets',
-                label: t('projectHome.tabAssets'),
-                children: <ProjectAssets embedded />,
-              },
-            ]}
-          />
-        </div>
-        <div
-          style={{
-            flex: '1 1 320px',
-            minWidth: 280,
-            maxWidth: 420,
-            borderLeft: `1px solid ${token.colorBorderSecondary}`,
-            paddingLeft: 24,
-          }}
-        >
-          <ProjectConfigPanel
-            project={project}
-            canManage={canManage}
-            onProjectUpdated={setProject}
-          />
-        </div>
-      </div>
+      <Tabs
+        activeKey={activeTab}
+        onChange={(key) => setSearchParams({ tab: key }, { replace: true })}
+        items={[
+          {
+            key: 'overview',
+            label: t('projectHome.tabSuperagentOverview'),
+            children: (
+              <ProjectSuperagentTab
+                project={project}
+                canManage={canManage}
+                initialTicketId={ticketParam}
+                initialStage={stageParam}
+                onClearDeepLink={() =>
+                  setSearchParams({ tab: 'overview' }, { replace: true })
+                }
+                onWorkspaceChanged={handleWorkspaceChanged}
+              />
+            ),
+          },
+          {
+            key: 'experiments',
+            label: t('projectHome.tabExperiments'),
+            children: (
+              <ProjectExperimentsTab
+                project={project}
+                canManage={canManage}
+                onChanged={handleWorkspaceChanged}
+              />
+            ),
+          },
+          {
+            key: 'plans',
+            label: (
+              <Space size={6}>
+                <span>{t('projectHome.tabPlans')}</span>
+                {todosCount > 0 && <Badge count={todosCount} size="small" />}
+              </Space>
+            ),
+            children: (
+              <ProjectPlansTab
+                project={project}
+                canManage={canManage}
+                onOpenTicket={(ticketId) =>
+                  setSearchParams(
+                    { tab: 'overview', ticket: ticketId },
+                    { replace: true },
+                  )
+                }
+                onOpenStage={(stage) =>
+                  setSearchParams(
+                    { tab: 'overview', stage },
+                    { replace: true },
+                  )
+                }
+                onTodosChanged={handleWorkspaceChanged}
+              />
+            ),
+          },
+          {
+            key: 'tasks',
+            label: t('projectHome.tabSessions'),
+            children: (
+              <ProjectTasksTab
+                project={project}
+                onOpenTicket={(ticketId) =>
+                  setSearchParams(
+                    { tab: 'overview', ticket: ticketId },
+                    { replace: true },
+                  )
+                }
+                onPrecipitated={handleWorkspaceChanged}
+              />
+            ),
+          },
+          {
+            key: 'activity',
+            label: t('projectHome.tabActivity'),
+            children: (
+              <ProjectActivityTab
+                project={project}
+                refreshKey={activityRefreshKey}
+                onSelectTicket={(ticketId) =>
+                  setSearchParams(
+                    { tab: 'overview', ticket: ticketId },
+                    { replace: true },
+                  )
+                }
+              />
+            ),
+          },
+          {
+            key: 'assets',
+            label: t('projectHome.tabAssets'),
+            children: <ProjectAssets embedded />,
+          },
+        ]}
+      />
+      <Drawer
+        title={t('projectHome.settingsDrawerTitle')}
+        placement="right"
+        size={480}
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        destroyOnHidden={false}
+      >
+        <ProjectConfigPanel
+          project={project}
+          canManage={canManage}
+          onProjectUpdated={setProject}
+        />
+      </Drawer>
     </PageContainer>
   );
 }

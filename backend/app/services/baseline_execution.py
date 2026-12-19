@@ -282,7 +282,12 @@ async def execute_baseline(db: AsyncSession, *, ticket: ResearchTicket, user: Us
         cwd = str(Path(sandbox_root) / root.relative_to(settings.codex_runtime_workspace_dir)) if sandbox_root else str(root)
         input_hashes = {str(file.relative_to(root)): compute_file_hash(file.read_bytes())
                         for file in (root / "inputs").rglob("*") if file.is_file()}
-        payload = await run_codex_runtime(prompt=prompt, db=db, cwd=cwd, sandbox="workspace-write")
+        payload = await run_codex_runtime(
+            prompt=prompt,
+            db=db,
+            cwd=cwd,
+            sandbox=settings.codex_runtime_default_sandbox,
+        )
         # Validate every supplied input, including context, method and skill versions.
         input_files = list((root / "inputs").rglob("*"))
         if any(file.is_symlink() for file in input_files):

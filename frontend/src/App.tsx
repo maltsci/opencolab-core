@@ -1,4 +1,4 @@
-import { BellOutlined, ClockCircleOutlined, DashboardOutlined, EditOutlined, HomeOutlined, FolderOutlined, SettingOutlined, LogoutOutlined, GlobalOutlined, KeyOutlined, CheckSquareOutlined, MenuOutlined, UserOutlined, ReadOutlined, RobotOutlined, TeamOutlined, ExperimentOutlined } from '@ant-design/icons';
+import { AppstoreOutlined, BellOutlined, ClockCircleOutlined, DashboardOutlined, EditOutlined, HomeOutlined, FolderOutlined, SettingOutlined, LogoutOutlined, GlobalOutlined, KeyOutlined, CheckSquareOutlined, MenuOutlined, UserOutlined, ReadOutlined, RobotOutlined, TeamOutlined, ExperimentOutlined } from '@ant-design/icons';
 import { Alert, Badge, Button, ConfigProvider, Drawer, Dropdown, Form, Grid, Input, Layout, Menu, Modal, Select, Spin, message, theme } from 'antd';
 import enUS from 'antd/locale/en_US';
 import zhCN from 'antd/locale/zh_CN';
@@ -43,6 +43,25 @@ const { Header, Content } = Layout;
 
 interface KnowledgeReviewCapability {
   can_review: boolean;
+}
+
+function resolveSelectedNavKey(pathname: string): string {
+  if (pathname === '/' || pathname.startsWith('/projects/') || pathname.startsWith('/sessions/')) {
+    return '/';
+  }
+  if (pathname === '/library' || pathname.startsWith('/resources/')) {
+    return '/library';
+  }
+  if (pathname.startsWith('/assistant')) {
+    return '/assistant';
+  }
+  if (pathname.startsWith('/training')) {
+    return '/training';
+  }
+  if (pathname.startsWith('/knowledge-governance')) {
+    return '/knowledge-governance';
+  }
+  return pathname;
 }
 
 function AppLayout() {
@@ -144,23 +163,36 @@ function AppLayout() {
     return <Navigate to="/login" replace />;
   }
 
+  const selectedNavKey = resolveSelectedNavKey(location.pathname);
+
   const menuItems = [
-    { key: '/', icon: <HomeOutlined />, label: t('nav.home') },
-    { key: '/assistant', icon: <RobotOutlined />, label: t('nav.assistant') },
-    { key: '/people', icon: <TeamOutlined />, label: t('nav.people') },
-    { key: '/research', icon: <ReadOutlined />, label: t('nav.research') },
+    { key: '/', icon: <HomeOutlined />, label: t('nav.projects') },
     { key: '/library', icon: <FolderOutlined />, label: t('nav.library') },
-    { key: '/maintenance', icon: <ClockCircleOutlined />, label: t('nav.maintenance') },
+    { key: '/assistant', icon: <RobotOutlined />, label: t('nav.assistant') },
     {
-      key: '/knowledge-governance',
-      icon: <BellOutlined />,
+      key: 'lab-hub',
+      icon: <AppstoreOutlined />,
       label: (
         <Badge count={pendingKnowledgeReviewCount} size="small" offset={[8, 0]}>
-          <span style={{ color: token.colorTextLightSolid }}>{t('nav.knowledgeGovernance')}</span>
+          <span style={{ color: 'inherit' }}>{t('nav.labHub')}</span>
         </Badge>
       ),
+      children: [
+        { key: '/research', icon: <ReadOutlined />, label: t('nav.research') },
+        { key: '/people', icon: <TeamOutlined />, label: t('nav.people') },
+        {
+          key: '/knowledge-governance',
+          icon: <BellOutlined />,
+          label: (
+            <Badge count={pendingKnowledgeReviewCount} size="small" offset={[8, 0]}>
+              <span style={{ color: 'inherit' }}>{t('nav.knowledgeGovernance')}</span>
+            </Badge>
+          ),
+        },
+        { key: '/maintenance', icon: <ClockCircleOutlined />, label: t('nav.maintenance') },
+        { key: '/training', icon: <ExperimentOutlined />, label: t('nav.training') },
+      ],
     },
-    { key: '/training', icon: <ExperimentOutlined />, label: t('nav.training') },
     ...(user?.role === ROLE_ADMIN || user?.role === ROLE_PI
       ? [{
           key: 'admin',
@@ -205,7 +237,7 @@ function AppLayout() {
           <Menu
             theme="dark"
             mode="horizontal"
-            selectedKeys={[location.pathname]}
+            selectedKeys={[selectedNavKey]}
             items={menuItems}
             onClick={({ key }) => navigate(key)}
             style={{ flex: 1, minWidth: 0 }}
@@ -290,7 +322,8 @@ function AppLayout() {
       >
         <Menu
           mode="inline"
-          selectedKeys={[location.pathname]}
+          selectedKeys={[selectedNavKey]}
+          defaultOpenKeys={['lab-hub']}
           items={menuItems}
           onClick={({ key }) => {
             setNavOpen(false);

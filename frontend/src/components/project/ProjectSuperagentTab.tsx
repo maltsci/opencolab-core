@@ -1,17 +1,12 @@
 import {
   BulbOutlined,
   CheckCircleOutlined,
-  ClockCircleOutlined,
   CommentOutlined,
   DownloadOutlined,
   EditOutlined,
   ExperimentOutlined,
   FileTextOutlined,
   PlusOutlined,
-  ReloadOutlined,
-  RocketOutlined,
-  SendOutlined,
-  SettingOutlined,
   SyncOutlined,
   UploadOutlined,
 } from '@ant-design/icons';
@@ -21,17 +16,13 @@ import {
   Button,
   Card,
   Collapse,
-  Descriptions,
-  Drawer,
   Empty,
   Form,
   Input,
   Modal,
-  Radio,
   Select,
   Space,
   Spin,
-  Switch,
   Table,
   Tag,
   Typography,
@@ -46,9 +37,12 @@ import apiClient from '../../services/api-client';
 import { MarkdownContent } from '../ui/ChatMessage';
 import type { Project, ProjectMember } from '../../types/project';
 import { IdeaEvaluationCard, PeerReviewCard } from './ResearchScorecards';
+import PolicyDrawer from './superagent/PolicyDrawer';
+import StageStepperBar, { STAGE_ORDER } from './superagent/StageStepperBar';
+import TicketDetailDrawer from './superagent/TicketDetailDrawer';
+import type { ProposalCanvasContext } from '../../types/provenance';
 import type {
   AcceptMode,
-  PipelineStageSummary,
   ProactiveRule,
   ResearchTicket,
   StageCategory,
@@ -67,14 +61,6 @@ interface ProjectSuperagentTabProps {
   onWorkspaceChanged?: () => void;
   activityTimeline?: ReactNode;
 }
-
-const STAGE_ORDER: StageCategory[] = [
-  'problem_framing',
-  'baseline_reproduction',
-  'innovation_feasibility',
-  'experiment_iteration',
-  'manuscript_writing',
-];
 
 const STAGE_BADGE_COLORS: Record<string, string> = {
   'person / answer': 'gold',
@@ -127,6 +113,7 @@ export default function ProjectSuperagentTab({
 
   // Modals
   const [questionModalOpen, setQuestionModalOpen] = useState(false);
+  const [proposalContext, setProposalContext] = useState<ProposalCanvasContext | null>(null);
   const [editingQuestionId, setEditingQuestionId] = useState<string | null>(null);
   const [inlineSubQuestionInputs, setInlineSubQuestionInputs] = useState<
     Record<string, string>
@@ -211,6 +198,11 @@ export default function ProjectSuperagentTab({
       );
       await fetchAll();
       setActiveTicket(res.data);
+      if (['failed', 'blocked'].includes(res.data.report_state)) {
+        message.warning(res.data.summary || t('superagent.retryStillBlocked'));
+      } else {
+        message.success(t('superagent.retrySucceeded'));
+      }
     } catch {
       message.error(t('superagent.actionFailed'));
     } finally {
@@ -261,6 +253,13 @@ export default function ProjectSuperagentTab({
     return project.name;
   };
 
+  const loadProposalContext = useCallback(() => {
+    apiClient
+      .get<ProposalCanvasContext>(`/projects/${project.id}/superagent/proposal-context`)
+      .then((res) => setProposalContext(res.data))
+      .catch(() => setProposalContext(null));
+  }, [project.id]);
+
   const openAddQuestionModal = () => {
     setEditingQuestionId(null);
     questionForm.resetFields();
@@ -268,9 +267,14 @@ export default function ProjectSuperagentTab({
       theme: getCurrentTheme(),
       question: '',
       sub_questions_raw: '',
+      hypotheses_raw: '',
+      expected_contributions_raw: '',
       success_criteria_raw: '',
       constraints_raw: '',
+      risks_raw: '',
+      plan_b: '',
     });
+    loadProposalContext();
     setQuestionModalOpen(true);
   };
 
@@ -285,6 +289,14 @@ export default function ProjectSuperagentTab({
     const subQs = Array.isArray(cj.sub_questions)
       ? (cj.sub_questions as string[])
       : [];
+    const hypotheses = Array.isArray(cj.hypotheses)
+      ? (cj.hypotheses as string[])
+      : [];
+    const expectedContributions = Array.isArray(cj.expected_contributions)
+      ? (cj.expected_contributions as string[])
+      : [];
+    const risks = Array.isArray(cj.risks) ? (cj.risks as string[]) : [];
+    const planB = typeof cj.plan_b === 'string' ? cj.plan_b : '';
     const criteriaList: string[] = Array.isArray(cj.success_criteria)
       ? (cj.success_criteria as string[])
       : Array.isArray(cj.target_metrics)
@@ -306,9 +318,14 @@ export default function ProjectSuperagentTab({
       theme: (typeof cj.theme === 'string' && cj.theme) || getCurrentTheme(),
       question: (typeof cj.question === 'string' && cj.question) || item.title || '',
       sub_questions_raw: subQs.join('\n'),
+      hypotheses_raw: hypotheses.join('\n'),
+      expected_contributions_raw: expectedContributions.join('\n'),
       success_criteria_raw: criteriaList.join('\n'),
       constraints_raw: constraintsList.join('\n'),
+      risks_raw: risks.join('\n'),
+      plan_b: planB,
     });
+    loadProposalContext();
     setQuestionModalOpen(true);
   };
 
@@ -397,30 +414,37 @@ export default function ProjectSuperagentTab({
     theme: string;
     question: string;
     sub_questions_raw?: string;
+    hypotheses_raw?: string;
+    expected_contributions_raw?: string;
     success_criteria_raw?: string;
     constraints_raw?: string;
+    risks_raw?: string;
+    plan_b?: string;
     plugin_id?: string;
   }) => {
     setSubmittingId('define-question');
     try {
-      const sub_questions = (values.sub_questions_raw || '')
-        .split('\n')
-        .map((s) => s.trim())
-        .filter(Boolean);
-      const success_criteria = (values.success_criteria_raw || '')
-        .split('\n')
-        .map((s) => s.trim())
-        .filter(Boolean);
-      const constraints = (values.constraints_raw || '')
-        .split('\n')
-        .map((s) => s.trim())
-        .filter(Boolean);
+      const splitLines = (raw?: string) =>
+        (raw || '')
+          .split('\n')
+          .map((s) => s.trim())
+          .filter(Boolean);
+      const sub_questions = splitLines(values.sub_questions_raw);
+      const hypotheses = splitLines(values.hypotheses_raw);
+      const expected_contributions = splitLines(values.expected_contributions_raw);
+      const success_criteria = splitLines(values.success_criteria_raw);
+      const constraints = splitLines(values.constraints_raw);
+      const risks = splitLines(values.risks_raw);
 
       await apiClient.post(`/projects/${project.id}/superagent/questions`, {
         question_object_id: editingQuestionId,
         theme: values.theme,
         question: values.question,
         sub_questions,
+        hypotheses,
+        expected_contributions,
+        risks,
+        plan_b: values.plan_b?.trim() || null,
         success_criteria,
         target_metrics: [],
         constraints,
@@ -1202,181 +1226,6 @@ export default function ProjectSuperagentTab({
     );
   };
 
-  const renderStagePipelineBar = () => {
-    const stageMap = new Map<StageCategory, PipelineStageSummary>();
-    overview.pipeline_stages.forEach((s) => stageMap.set(s.stage_category, s));
-
-    const stageAgentMeta: Record<
-      StageCategory,
-      { agent: string; color: string; capability: string }
-    > = {
-      problem_framing: {
-        agent: 'Planner Agent',
-        color: 'blue',
-        capability: '意图解析 · 环境感知 · 问题树',
-      },
-      baseline_reproduction: {
-        agent: 'Literature Agent',
-        color: 'geekblue',
-        capability: '混合RAG/API · 500字卡片 · HITL 1',
-      },
-      innovation_feasibility: {
-        agent: 'Planner + Literature',
-        color: 'cyan',
-        capability: '方案共创 · 三维可行性门禁',
-      },
-      experiment_iteration: {
-        agent: 'Data Agent',
-        color: 'purple',
-        capability: '内部数据对齐 · Python绘图 · HITL 2',
-      },
-      manuscript_writing: {
-        agent: 'Writer Agent',
-        color: 'green',
-        capability: '[Source_ID]强校验 · DOI BibTeX',
-      },
-    };
-
-    return (
-      <Card
-        size="small"
-        style={{ marginBottom: 16, borderColor: token.colorBorderSecondary }}
-        title={(
-          <Space>
-            <RocketOutlined style={{ color: token.colorPrimary }} />
-            <Text strong>{t('superagent.pipelineTitle')}</Text>
-          </Space>
-        )}
-        extra={(
-          <Space wrap>
-            <Button
-              size="small"
-              type="primary"
-              icon={<PlusOutlined />}
-              onClick={openAddQuestionModal}
-            >
-              {t('superagent.defineQuestionBtn')}
-            </Button>
-            <Button
-              size="small"
-              icon={<SyncOutlined />}
-              loading={submittingId === 'trigger-scan'}
-              onClick={handleEmitLiteratureTrigger}
-            >
-              {t('superagent.scanLiteratureBtn')}
-            </Button>
-            <Button
-              size="small"
-              icon={<PlusOutlined />}
-              onClick={() => setNewTicketModalOpen(true)}
-            >
-              {t('superagent.newTicketBtn')}
-            </Button>
-            <Button size="small" icon={<ReloadOutlined />} onClick={fetchAll} />
-          </Space>
-        )}
-      >
-        <div
-          style={{
-            display: 'grid',
-            gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))',
-            gap: 10,
-          }}
-        >
-          {STAGE_ORDER.map((stageKey, index) => {
-            const st = stageMap.get(stageKey);
-            const isSelected = selectedStage === stageKey;
-            const status = st?.status || 'empty';
-            const borderColor = isSelected
-              ? token.colorPrimary
-              : status === 'needs_person'
-                ? token.colorWarning
-                : status === 'completed'
-                  ? token.colorSuccess
-                  : token.colorBorderSecondary;
-
-            return (
-              <div
-                key={stageKey}
-                onClick={() => handleSelectStage(stageKey)}
-                style={{
-                  padding: '10px 12px',
-                  borderRadius: token.borderRadius,
-                  border: `1.5px solid ${borderColor}`,
-                  background: isSelected ? token.colorPrimaryBg : token.colorBgContainer,
-                  cursor: 'pointer',
-                  transition: 'all 0.15s',
-                }}
-              >
-                <div
-                  style={{
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
-                    marginBottom: 4,
-                  }}
-                >
-                  <Text type="secondary" style={{ fontSize: 11 }}>
-                    {`${t('superagent.stagePrefix')} ${index + 1}`}
-                  </Text>
-                  {status === 'completed' && (
-                    <Tag color="success" style={{ margin: 0, fontSize: 11 }}>
-                      {t('superagent.statusCompleted')}
-                    </Tag>
-                  )}
-                  {status === 'needs_person' && (
-                    <Tag color="warning" style={{ margin: 0, fontSize: 11 }}>
-                      {t('superagent.statusNeedsYou')}
-                    </Tag>
-                  )}
-                  {status === 'active' && (
-                    <Tag color="processing" style={{ margin: 0, fontSize: 11 }}>
-                      {t('superagent.statusWorking')}
-                    </Tag>
-                  )}
-                  {status === 'empty' && (
-                    <Tag style={{ margin: 0, fontSize: 11 }}>
-                      {t('superagent.statusPending')}
-                    </Tag>
-                  )}
-                </div>
-                <Text strong style={{ display: 'block', fontSize: 13 }}>
-                  {t(`superagent.stages.${stageKey}`)}
-                </Text>
-                <div style={{ marginTop: 4 }}>
-                  <Tag
-                    color={stageAgentMeta[stageKey].color}
-                    style={{ margin: 0, fontSize: 10 }}
-                  >
-                    {stageAgentMeta[stageKey].agent}
-                  </Tag>
-                  <Text
-                    type="secondary"
-                    style={{ display: 'block', fontSize: 11, marginTop: 2 }}
-                  >
-                    {stageAgentMeta[stageKey].capability}
-                  </Text>
-                </div>
-                <div style={{ marginTop: 6, display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                  <Text type="secondary" style={{ fontSize: 12 }}>
-                    {t('superagent.precipitatedCount', {
-                      count: st?.accepted_count ?? 0,
-                    })}
-                  </Text>
-                  {st?.latest_round ? (
-                    <Tag color="purple" style={{ margin: 0, fontSize: 11 }}>
-                      {`Round ${st.latest_round}`}
-                    </Tag>
-                  ) : null}
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      </Card>
-    );
-  };
-
   const renderNeedsPersonSection = () => {
     const allItems = overview.needs_person;
     const items = selectedStage
@@ -1385,21 +1234,15 @@ export default function ProjectSuperagentTab({
     const otherStageCount = allItems.length - items.length;
 
     if (items.length === 0) {
-      return (
-        <Alert
-          type="success"
-          showIcon
-          icon={<CheckCircleOutlined />}
-          style={{ marginBottom: 16 }}
-          message={
-            selectedStage
-              ? `${t(`superagent.stages.${selectedStage}`)}：${t('superagent.healthyQuietTitle')}`
-              : t('superagent.healthyQuietTitle')
-          }
-          description={
-            selectedStage && otherStageCount > 0 ? (
-              <Space wrap>
-                <Text type="secondary">
+      if (selectedStage && otherStageCount > 0) {
+        return (
+          <Alert
+            type="info"
+            showIcon
+            style={{ marginBottom: 16 }}
+            message={(
+              <Space wrap size={8}>
+                <Text>
                   {t('superagent.otherStagesPendingHint', {
                     count: otherStageCount,
                   })}
@@ -1407,17 +1250,17 @@ export default function ProjectSuperagentTab({
                 <Button
                   size="small"
                   type="link"
+                  style={{ padding: 0 }}
                   onClick={() => setSelectedStage(null)}
                 >
                   {t('superagent.viewAllStagesBtn')}
                 </Button>
               </Space>
-            ) : (
-              t('superagent.healthyQuietDesc')
-            )
-          }
-        />
-      );
+            )}
+          />
+        );
+      }
+      return null;
     }
 
     return (
@@ -1717,75 +1560,6 @@ export default function ProjectSuperagentTab({
             );
           })}
         </Space>
-      </Card>
-    );
-  };
-
-  const renderExecutorAndPolicyBar = () => {
-    const { executor, flow_24h, policy } = overview;
-    return (
-      <Card
-        size="small"
-        style={{ marginBottom: 16 }}
-      >
-        <div
-          style={{
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            flexWrap: 'wrap',
-            gap: 12,
-          }}
-        >
-          <Space split={<span style={{ color: token.colorBorder }}>|</span>} wrap>
-            <Space size={6}>
-              <Text type="secondary">{t('superagent.executorLabel')}:</Text>
-              <Tag color="processing">
-                {`${executor.running} / ${executor.max_workers} ${t('superagent.running')}`}
-              </Tag>
-              <Tag>{`${executor.queued} ${t('superagent.queued')}`}</Tag>
-              {executor.idle > 0 && (
-                <Tag color="purple">{`${executor.idle} ${t('superagent.waitingWetlab')}`}</Tag>
-              )}
-            </Space>
-            <Space size={6}>
-              <Text type="secondary">{t('superagent.flow24hLabel')}:</Text>
-              <Text style={{ fontSize: 12 }}>
-                {t('superagent.flowStats', {
-                  received: flow_24h.received,
-                  accepted: flow_24h.accepted,
-                  completed: flow_24h.completed,
-                })}
-              </Text>
-            </Space>
-          </Space>
-
-          <Space wrap>
-            <Text type="secondary" style={{ fontSize: 12 }}>
-              {t('superagent.policyModeLabel')}:
-            </Text>
-            <Radio.Group
-              size="small"
-              value={policy.accept_mode}
-              disabled={!canManage}
-              onChange={(e) => handleModeChange(e.target.value)}
-              optionType="button"
-              buttonStyle="solid"
-              options={[
-                { label: t('superagent.modeAuto'), value: 'auto' },
-                { label: t('superagent.modeObserve'), value: 'observe' },
-                { label: t('superagent.modeOff'), value: 'off' },
-              ]}
-            />
-            <Button
-              size="small"
-              icon={<SettingOutlined />}
-              onClick={() => setPolicyModalOpen(true)}
-            >
-              {t('superagent.policyRulesBtn', { version: policy.version })}
-            </Button>
-          </Space>
-        </div>
       </Card>
     );
   };
@@ -2526,22 +2300,24 @@ export default function ProjectSuperagentTab({
         }}
       >
         <div style={{ flex: '1 1 580px', minWidth: 0 }}>
-          {renderStagePipelineBar()}
+          <StageStepperBar
+            pipelineStages={overview.pipeline_stages}
+            selectedStage={selectedStage}
+            acceptMode={overview.policy.accept_mode}
+            activeWorkers={overview.executor.running + overview.executor.queued}
+            scanLoading={submittingId === 'trigger-scan'}
+            onSelectStage={handleSelectStage}
+            onAddQuestion={openAddQuestionModal}
+            onScanLiterature={handleEmitLiteratureTrigger}
+            onNewTicket={() => setNewTicketModalOpen(true)}
+            onOpenPolicy={() => setPolicyModalOpen(true)}
+            onRefresh={fetchAll}
+          />
           <div id="superagent-stage-workspace">
             {renderStageFocusBanner()}
-            {renderProjectCharterSection()}
             {renderNeedsPersonSection()}
-            {selectedStage ? (
-              <>
-                {renderStageDetailAndTickets()}
-                {renderExecutorAndPolicyBar()}
-              </>
-            ) : (
-              <>
-                {renderExecutorAndPolicyBar()}
-                {renderStageDetailAndTickets()}
-              </>
-            )}
+            {renderProjectCharterSection()}
+            {renderStageDetailAndTickets()}
           </div>
         </div>
         {activityTimeline && (
@@ -2593,6 +2369,72 @@ export default function ProjectSuperagentTab({
           </Button>
         </div>
 
+        {proposalContext &&
+          (proposalContext.research_directions.length > 0 ||
+            proposalContext.lab_resources.length > 0 ||
+            proposalContext.promoted_cards.length > 0) && (
+            <Card
+              size="small"
+              style={{ marginBottom: 12, background: token.colorFillQuaternary }}
+              title={<Text strong style={{ fontSize: 12 }}>{t('proposalCanvas.contextTitle')}</Text>}
+            >
+              <Space direction="vertical" style={{ width: '100%' }} size={6}>
+                {proposalContext.research_directions.length > 0 && (
+                  <div>
+                    <Text type="secondary" style={{ fontSize: 11 }}>
+                      {t('proposalCanvas.directionsLabel')}:{' '}
+                    </Text>
+                    <Space wrap size={4}>
+                      {proposalContext.research_directions.map((d) => (
+                        <Tag key={d.id} color="blue" style={{ margin: 0, fontSize: 11 }}>
+                          {d.name}
+                        </Tag>
+                      ))}
+                    </Space>
+                  </div>
+                )}
+                {proposalContext.lab_resources.length > 0 && (
+                  <div>
+                    <Text type="secondary" style={{ fontSize: 11 }}>
+                      {t('proposalCanvas.labResourcesLabel')}:{' '}
+                    </Text>
+                    <Space wrap size={4}>
+                      {proposalContext.lab_resources.slice(0, 6).map((r) => (
+                        <Tag key={r.asset_id} style={{ margin: 0, fontSize: 11 }}>
+                          {r.title}
+                        </Tag>
+                      ))}
+                    </Space>
+                  </div>
+                )}
+                {proposalContext.promoted_cards.length > 0 && (
+                  <div>
+                    <Text type="secondary" style={{ fontSize: 11 }}>
+                      {t('proposalCanvas.promotedCardsHint')}:{' '}
+                    </Text>
+                    <Space wrap size={4}>
+                      {proposalContext.promoted_cards.slice(0, 6).map((card) => (
+                        <Tag
+                          key={card.id}
+                          color="purple"
+                          style={{ margin: 0, fontSize: 11, cursor: 'pointer' }}
+                          onClick={() => {
+                            const existing = String(questionForm.getFieldValue('hypotheses_raw') || '').trim();
+                            const next = existing ? `${existing}\n${card.title}` : card.title;
+                            questionForm.setFieldValue('hypotheses_raw', next);
+                            message.success(t('proposalCanvas.importedToHypothesis'));
+                          }}
+                        >
+                          {`+ ${card.title.slice(0, 48)}`}
+                        </Tag>
+                      ))}
+                    </Space>
+                  </div>
+                )}
+              </Space>
+            </Card>
+          )}
+
         <Form
           form={questionForm}
           layout="vertical"
@@ -2612,8 +2454,17 @@ export default function ProjectSuperagentTab({
             rules={[{ required: true }]}
           >
             <Input.TextArea
-              rows={3}
+              rows={2}
               placeholder={t('superagent.fieldCoreQuestionPlaceholder')}
+            />
+          </Form.Item>
+          <Form.Item
+            name="hypotheses_raw"
+            label={t('proposalCanvas.fieldHypotheses')}
+          >
+            <Input.TextArea
+              rows={2}
+              placeholder={t('proposalCanvas.fieldHypothesesPlaceholder')}
             />
           </Form.Item>
           <Form.Item
@@ -2621,8 +2472,17 @@ export default function ProjectSuperagentTab({
             label={t('superagent.fieldSubQuestions')}
           >
             <Input.TextArea
-              rows={3}
+              rows={2}
               placeholder={t('superagent.fieldSubQuestionsPlaceholder')}
+            />
+          </Form.Item>
+          <Form.Item
+            name="expected_contributions_raw"
+            label={t('proposalCanvas.fieldContributions')}
+          >
+            <Input.TextArea
+              rows={2}
+              placeholder={t('proposalCanvas.fieldContributionsPlaceholder')}
             />
           </Form.Item>
           <Form.Item
@@ -2631,7 +2491,7 @@ export default function ProjectSuperagentTab({
             extra={t('superagent.fieldSuccessCriteriaExtra')}
           >
             <Input.TextArea
-              rows={3}
+              rows={2}
               placeholder={t('superagent.fieldSuccessCriteriaPlaceholder')}
             />
           </Form.Item>
@@ -2644,6 +2504,20 @@ export default function ProjectSuperagentTab({
               placeholder={t('superagent.fieldConstraintsPlaceholder')}
             />
           </Form.Item>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+            <Form.Item name="risks_raw" label={t('proposalCanvas.fieldRisks')}>
+              <Input.TextArea
+                rows={2}
+                placeholder={t('proposalCanvas.fieldRisksPlaceholder')}
+              />
+            </Form.Item>
+            <Form.Item name="plan_b" label={t('proposalCanvas.fieldPlanB')}>
+              <Input.TextArea
+                rows={2}
+                placeholder={t('proposalCanvas.fieldPlanBPlaceholder')}
+              />
+            </Form.Item>
+          </div>
         </Form>
       </Modal>
 
@@ -2762,363 +2636,34 @@ export default function ProjectSuperagentTab({
         </Form>
       </Modal>
 
-      {/* Policy & Proactive Rules Modal */}
-      <Modal
-        title={t('superagent.policyModalTitle', {
-          version: overview.policy.version,
-        })}
+      <PolicyDrawer
         open={policyModalOpen}
-        onCancel={() => setPolicyModalOpen(false)}
-        footer={null}
-        width={680}
-      >
-        <Space direction="vertical" style={{ width: '100%' }} size={12}>
-          <Card
-            size="small"
-            style={{ background: token.colorFillQuaternary }}
-          >
-            <div
-              style={{
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                flexWrap: 'wrap',
-                gap: 12,
-              }}
-            >
-              <div style={{ flex: 1, minWidth: 240 }}>
-                <Text strong>{t('superagent.domainPluginAdapterTitle')}</Text>
-                <Paragraph
-                  type="secondary"
-                  style={{ marginTop: 4, marginBottom: 0, fontSize: 12 }}
-                >
-                  {t('superagent.domainPluginAdapterDesc')}
-                </Paragraph>
-              </div>
-              <Select
-                style={{ minWidth: 260 }}
-                disabled={!canManage}
-                value={
-                  overview.policy.enabled_plugins?.includes('amp-design-pack')
-                    ? 'amp-design-pack'
-                    : 'universal'
-                }
-                onChange={handleDomainPluginChange}
-                options={[
-                  {
-                    value: 'universal',
-                    label: t('superagent.domainPluginUniversal'),
-                  },
-                  {
-                    value: 'amp-design-pack',
-                    label: t('superagent.domainPluginAmp'),
-                  },
-                ]}
-              />
-            </div>
-          </Card>
+        canManage={canManage}
+        overview={overview}
+        onClose={() => setPolicyModalOpen(false)}
+        onModeChange={handleModeChange}
+        onDomainPluginChange={handleDomainPluginChange}
+        onToggleRule={handleToggleRule}
+      />
 
-          <Paragraph type="secondary" style={{ marginBottom: 0 }}>
-            {t('superagent.policyModalDesc')}
-          </Paragraph>
-          {overview.policy.rules.map((rule) => (
-            <Card key={rule.id} size="small">
-              <div
-                style={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'flex-start',
-                  gap: 12,
-                }}
-              >
-                <div>
-                  <Space>
-                    <Text strong>{rule.name}</Text>
-                    <Tag>{t(`superagent.stages.${rule.stage_category}`)}</Tag>
-                  </Space>
-                  <Paragraph
-                    type="secondary"
-                    style={{ marginTop: 4, marginBottom: 4, fontSize: 12 }}
-                  >
-                    {rule.description}
-                  </Paragraph>
-                  <Space size={4} wrap>
-                    {rule.trigger_events.map((ev) => (
-                      <Tag key={ev} color="cyan" style={{ fontSize: 11 }}>
-                        {ev}
-                      </Tag>
-                    ))}
-                  </Space>
-                </div>
-                <Switch
-                  checked={rule.is_enabled}
-                  disabled={!canManage}
-                  onChange={(checked) => handleToggleRule(rule.id, checked)}
-                />
-              </div>
-            </Card>
-          ))}
-        </Space>
-      </Modal>
-
-      {/* Ticket Detail & Shared Team Collaboration Drawer */}
-      <Drawer
-        title={
-          activeTicket
-            ? `${activeTicket.short_key} — ${activeTicket.title}`
-            : ''
-        }
-        open={!!activeTicket}
+      <TicketDetailDrawer
+        projectId={project.id}
+        ticket={activeTicket}
+        submittingId={submittingId}
+        threadInput={threadInput}
+        stageBadgeColors={STAGE_BADGE_COLORS}
+        stageLabelKeys={STAGE_LABEL_KEYS}
         onClose={() => setActiveTicket(null)}
-        width={680}
-        extra={
-          activeTicket && (
-            <Button
-              size="small"
-              icon={<CommentOutlined />}
-              loading={submittingId === `open-session-${activeTicket.id}`}
-              onClick={() => handleDiscussInSession(activeTicket)}
-            >
-              {t('superagent.discussInSessionBtn')}
-            </Button>
-          )
-        }
-      >
-        {activeTicket && (
-          <Space direction="vertical" style={{ width: '100%' }} size={16}>
-            <Descriptions size="small" bordered column={2}>
-              <Descriptions.Item label={t('superagent.colStage')}>
-                <Tag bordered={false} color={STAGE_BADGE_COLORS[activeTicket.stage] || 'default'}>
-                  {STAGE_LABEL_KEYS[activeTicket.stage]
-                    ? t(STAGE_LABEL_KEYS[activeTicket.stage])
-                    : activeTicket.stage}
-                </Tag>
-              </Descriptions.Item>
-              <Descriptions.Item label={t('superagent.colLifecycleStage')}>
-                {t(`superagent.stages.${activeTicket.stage_category}`)}
-              </Descriptions.Item>
-              <Descriptions.Item label={t('superagent.mandateStrength')}>
-                <Tag bordered={false}>
-                  {t(
-                    `superagent.mandateStrengthMap.${String(
-                      activeTicket.mandate?.strength || 'inferred',
-                    )}`,
-                    { defaultValue: String(activeTicket.mandate?.strength || 'inferred') },
-                  )}
-                </Tag>
-              </Descriptions.Item>
-              <Descriptions.Item label={t('superagent.fieldAssignee')}>
-                {activeTicket.assignee_name || '-'}
-              </Descriptions.Item>
-            </Descriptions>
-
-            {activeTicket.stage === 'person / answer' &&
-              activeTicket.attention && (
-                <Card
-                  size="small"
-                  style={{
-                    background: token.colorWarningBg,
-                    borderColor: token.colorWarningBorder,
-                  }}
-                  title={(
-                    <Space wrap>
-                      <Tag bordered={false} color="gold">{t('superagent.humanInTheLoop')}</Tag>
-                      <Text strong style={{ fontSize: 13 }}>
-                        {activeTicket.attention.question}
-                      </Text>
-                    </Space>
-                  )}
-                >
-                  <Space wrap>
-                    {(activeTicket.attention.options || []).map((opt, idx) => (
-                      <Button
-                        key={opt}
-                        type={idx === 0 ? 'primary' : 'default'}
-                        icon={idx === 0 ? <CheckCircleOutlined /> : undefined}
-                        loading={submittingId === activeTicket.id}
-                        onClick={() => handleAnswerAttention(activeTicket, opt)}
-                      >
-                        {opt}
-                      </Button>
-                    ))}
-                  </Space>
-                </Card>
-              )}
-
-            {activeTicket.deliverable && (
-              <Card
-                size="small"
-                title={activeTicket.deliverable.title}
-                extra={
-                  <Space wrap size={6}>
-                    {activeTicket.stage_category === 'manuscript_writing' && (
-                      <>
-                        <Button
-                          size="small"
-                          icon={<DownloadOutlined />}
-                          loading={
-                            submittingId === `ticket-pdf-${activeTicket.id}`
-                          }
-                          onClick={() =>
-                            handleExportManuscript(
-                              `/projects/${project.id}/tickets/${activeTicket.id}/export?format=pdf`,
-                              `${activeTicket.short_key}_manuscript.pdf`,
-                              `ticket-pdf-${activeTicket.id}`,
-                            )
-                          }
-                        >
-                          {t('superagent.downloadPdfBtn')}
-                        </Button>
-                        <Button
-                          size="small"
-                          icon={<DownloadOutlined />}
-                          loading={
-                            submittingId === `ticket-docx-${activeTicket.id}`
-                          }
-                          onClick={() =>
-                            handleExportManuscript(
-                              `/projects/${project.id}/tickets/${activeTicket.id}/export?format=docx`,
-                              `${activeTicket.short_key}_manuscript.docx`,
-                              `ticket-docx-${activeTicket.id}`,
-                            )
-                          }
-                        >
-                          {t('superagent.downloadDocxBtn')}
-                        </Button>
-                      </>
-                    )}
-                    {activeTicket.status === 'open' &&
-                      ['baseline_reproduction', 'innovation_feasibility', 'manuscript_writing'].includes(activeTicket.stage_category) &&
-                      ['blocked', 'failed'].includes(activeTicket.report_state) && (
-                        <Button
-                          size="small"
-                          loading={submittingId === `retry-baseline-${activeTicket.id}`}
-                          disabled={submittingId !== null}
-                          onClick={() => handleRetryExecution(activeTicket)}
-                        >
-                          {t('common.retry')}
-                        </Button>
-                      )}
-                    {activeTicket.status === 'open' &&
-                      activeTicket.report_state === 'ready' && (
-                        <Button
-                          size="small"
-                          type="primary"
-                          icon={<CheckCircleOutlined />}
-                          onClick={() => handleApproveTicket(activeTicket, false)}
-                        >
-                          {t('superagent.approveAndMergeBtn')}
-                        </Button>
-                      )}
-                  </Space>
-                }
-              >
-                <div style={{ fontSize: 13 }}>
-                  <MarkdownContent
-                    content={activeTicket.deliverable.markdown_report}
-                  />
-                </div>
-                {activeTicket.deliverable.metrics_table &&
-                  renderDeliverableTable(activeTicket.deliverable.metrics_table)}
-                {renderMultiAgentArtifacts(
-                  activeTicket.deliverable,
-                  activeTicket.short_key,
-                )}
-              </Card>
-            )}
-
-            <Card
-              size="small"
-              title={(
-                <Space>
-                  <CommentOutlined />
-                  <Text strong>{t('superagent.sharedThreadTitle')}</Text>
-                </Space>
-              )}
-            >
-              <Space
-                direction="vertical"
-                style={{ width: '100%', maxHeight: 320, overflowY: 'auto' }}
-                size={8}
-              >
-                {activeTicket.thread_messages.length === 0 ? (
-                  <Text type="secondary">{t('superagent.noThreadMessages')}</Text>
-                ) : (
-                  activeTicket.thread_messages.map((msg) => (
-                    <div
-                      key={msg.id}
-                      style={{
-                        padding: '8px 12px',
-                        borderRadius: token.borderRadius,
-                        background:
-                          msg.role === 'agent'
-                            ? token.colorPrimaryBg
-                            : token.colorFillQuaternary,
-                      }}
-                    >
-                      <div
-                        style={{
-                          display: 'flex',
-                          justifyContent: 'space-between',
-                          marginBottom: 4,
-                        }}
-                      >
-                        <Space size={6}>
-                          <Tag
-                            color={msg.role === 'agent' ? 'blue' : 'default'}
-                            style={{ margin: 0 }}
-                          >
-                            {msg.author_name}
-                          </Tag>
-                          {msg.trigger_kind && (
-                            <Text type="secondary" style={{ fontSize: 11 }}>
-                              {msg.trigger_kind}
-                            </Text>
-                          )}
-                        </Space>
-                        <Space size={4}>
-                          <ClockCircleOutlined
-                            style={{ fontSize: 11, color: token.colorTextSecondary }}
-                          />
-                          <Text type="secondary" style={{ fontSize: 11 }}>
-                            {msg.created_at.slice(0, 19).replace('T', ' ')}
-                          </Text>
-                        </Space>
-                      </div>
-                      <Paragraph
-                        style={{
-                          marginBottom: 0,
-                          whiteSpace: 'pre-wrap',
-                          fontSize: 13,
-                        }}
-                      >
-                        {msg.content}
-                      </Paragraph>
-                    </div>
-                  ))
-                )}
-              </Space>
-
-              <Space.Compact style={{ width: '100%', marginTop: 12 }}>
-                <Input
-                  placeholder={t('superagent.threadInputPlaceholder')}
-                  value={threadInput}
-                  onChange={(e) => setThreadInput(e.target.value)}
-                  onPressEnter={handleSendThreadMessage}
-                />
-                <Button
-                  type="primary"
-                  icon={<SendOutlined />}
-                  loading={submittingId === 'send-msg'}
-                  onClick={handleSendThreadMessage}
-                >
-                  {t('superagent.sendToAgentBtn')}
-                </Button>
-              </Space.Compact>
-            </Card>
-          </Space>
-        )}
-      </Drawer>
+        onThreadInputChange={setThreadInput}
+        onSendThreadMessage={handleSendThreadMessage}
+        onDiscussInSession={handleDiscussInSession}
+        onAnswerAttention={handleAnswerAttention}
+        onExportManuscript={handleExportManuscript}
+        onRetryExecution={handleRetryExecution}
+        onApproveTicket={handleApproveTicket}
+        renderDeliverableTable={renderDeliverableTable}
+        renderMultiAgentArtifacts={renderMultiAgentArtifacts}
+      />
     </div>
   );
 }

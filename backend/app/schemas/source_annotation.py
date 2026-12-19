@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -35,3 +36,19 @@ class SourceAnnotationResponse(BaseModel):
     can_delete: bool = False
 
     model_config = {"from_attributes": True}
+
+
+class AnnotationPromoteRequest(BaseModel):
+    project_id: str = Field(min_length=1, max_length=36)
+    target_type: Literal["hypothesis", "baseline_scheme", "experiment_idea"] = "hypothesis"
+    title: str | None = Field(default=None, max_length=500)
+    rationale: str | None = Field(default=None, max_length=4000)
+
+
+class AnnotationPromoteResponse(BaseModel):
+    research_object_id: str
+    asset_id: str
+    project_id: str
+    target_type: Literal["hypothesis", "baseline_scheme", "experiment_idea"]
+    title: str
+    provenance: dict[str, Any] = Field(default_factory=dict)

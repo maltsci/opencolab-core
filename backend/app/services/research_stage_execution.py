@@ -17,8 +17,10 @@ from app.models.asset_revision import AssetRevision
 from app.models.project import Project
 from app.models.research_asset import ProjectAssetLink, ResearchAsset
 from app.models.research_ticket import ResearchTicket
+from app.models.trace import SourceExtraction
 from app.models.user import User
 from app.services.access_policy_service import AccessContext, authorize_asset
+from app.services.bibliography_io_service import format_bibtex_entry
 from app.services.baseline_execution import (
     CONTRACT_VERSION as BASELINE_CONTRACT,
     MAX_FILE_BYTES,
@@ -28,6 +30,11 @@ from app.services.baseline_execution import (
     _read_artifact,
 )
 from app.services.codex_runtime import run_codex_runtime
+from app.services.experiment_ledger_service import (
+    build_short_ref,
+    compare_experiment_runs,
+    list_verified_runs_for_stage5,
+)
 from app.services.file_storage import compute_file_hash
 
 CONTRACT_VERSION = "RESEARCH_STAGE_EXECUTION_v1"
@@ -242,9 +249,14 @@ def assemble_manuscript(result: ManuscriptResult, catalog: dict) -> tuple[str, d
     bibtex = []
     for reference in references:
         parts.append(f"- [{reference['id']}] {reference['title']} ({reference['kind']}).")
-        title = re.sub(r"[{}\\\r\n]", " ", reference["title"])
-        label = re.sub(r"[^a-zA-Z0-9]", "", reference["id"])
-        bibtex.append(f"@misc{{ref{label},\n  title = {{{title}}},\n  note = {{Local evidence identifier: {reference['id']}}}\n}}")
+        bib_meta = catalog[reference["id"]].get("bibliographic")
+        bibtex.append(
+            format_bibtex_entry(
+                ref_id=reference["id"],
+                title=reference["title"],
+                bibliographic=bib_meta if isinstance(bib_meta, dict) else None,
+            )
+        )
     audit = {"status": "citation_and_number_checks_passed", "claims": claims, "block_count": len(claims),
              "claim_count": sum(row["kind"] == "claim" for row in claims), "review_required": True,
              "limitations": ["Exact quotations and number matching do not establish semantic entailment or scientific validity"]}
@@ -311,6 +323,43 @@ async def _add_project_evidence(db: AsyncSession, ticket: ResearchTicket, user: 
         catalog[f"object:{obj.id}"] = {"kind": kind, "title": obj.title or obj.type, "text": text, "path": name,
                                         "object_id": obj.id, "asset_revision_id": asset.current_revision_id,
                                         "sha256": compute_file_hash(text.encode())}
+
+    # Admit completed, verified Experiment Ledger runs as empirical_record evidence
+    verified_runs = await list_verified_runs_for_stage5(db, project_id=ticket.project_id)
+    if verified_runs:
+        comparison = await compare_experiment_runs(
+            db, project_id=ticket.project_id, run_ids=[r.id for r in verified_runs]
+        )
+        for run in verified_runs:
+            short_ref = build_short_ref(run)
+            payload = {
+                "experiment_run_id": run.id,
+                "short_ref": short_ref,
+                "round_number": run.round_number,
+                "track": run.track,
+                "title": run.title,
+                "config": dict(run.config_json or {}),
+                "metrics": list(run.metrics_json or []),
+                "anomalies": list(run.anomalies_json or []),
+                "notes": run.notes,
+                "provenance": dict(run.provenance_json or {}),
+                "grounded_markdown_table": comparison.markdown_table,
+            }
+            text = json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False)
+            if len(text.encode()) > MAX_FILE_BYTES:
+                raise ValueError("Accepted experiment ledger evidence exceeds the input size limit")
+            name = f"inputs/experiments/{run.id}.json"
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_text(text)
+            catalog[f"experiment:{run.id}"] = {
+                "kind": "empirical_record",
+                "title": f"[{short_ref}] {run.title}",
+                "text": text,
+                "path": name,
+                "experiment_run_id": run.id,
+                "short_ref": short_ref,
+                "sha256": compute_file_hash(text.encode()),
+            }
     return omitted, questions
 
 
@@ -338,6 +387,17 @@ async def execute_research_stage(db: AsyncSession, *, ticket: ResearchTicket, us
         catalog = {source_id: {"kind": "literature", "title": next(item["name"] for item in manifest["sources"]
                                                                       if item["source_id"] == source_id), "text": text}
                    for source_id, text in texts.items()}
+        if catalog:
+            extractions = (
+                await db.execute(
+                    select(SourceExtraction).where(SourceExtraction.source_id.in_(list(catalog.keys())))
+                )
+            ).scalars().all()
+            for ext in extractions:
+                sjson = ext.structured_json or {}
+                bib = sjson.get("bibliographic") if isinstance(sjson, dict) else None
+                if isinstance(bib, dict) and bib.get("verified"):
+                    catalog[ext.source_id]["bibliographic"] = bib
         omitted, questions = await _add_project_evidence(db, ticket, user, root, objects, catalog)
         manifest.update(contract_version=CONTRACT_VERSION, phase=phase, omitted_objects=omitted)
         manifest["evidence"] = [{"id": key, **{name: value for name, value in item.items() if name != "text"}}
@@ -374,7 +434,12 @@ async def execute_research_stage(db: AsyncSession, *, ticket: ResearchTicket, us
         )
         sandbox_root = settings.codex_runtime_sandbox_workspace_dir
         cwd = str(Path(sandbox_root) / root.relative_to(settings.codex_runtime_workspace_dir)) if sandbox_root else str(root)
-        payload = await run_codex_runtime(prompt=prompt, db=db, cwd=cwd, sandbox="workspace-write")
+        payload = await run_codex_runtime(
+            prompt=prompt,
+            db=db,
+            cwd=cwd,
+            sandbox=settings.codex_runtime_default_sandbox,
+        )
         actual = list((root / "inputs").rglob("*"))
         if any(file.is_symlink() for file in actual) or hashes != {
             str(file.relative_to(root)): compute_file_hash(file.read_bytes()) for file in actual if file.is_file()

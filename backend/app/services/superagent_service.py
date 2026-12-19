@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core.config import settings
+from app.models.experiment_run import ExperimentRun
 from app.models.project import Project, ResearcherProject
 from app.models.research_asset import ProjectAssetLink, ResearchAsset
 from app.models.research_object import ResearchObject, ResearchObjectRelation
@@ -54,6 +55,12 @@ from app.services.research_stage_execution import (
     execute_research_stage,
 )
 from app.services.activity_service import log_activity
+from app.services.experiment_ledger_service import (
+    build_short_ref,
+    compare_experiment_runs,
+    record_experiment_run_from_wetlab,
+    resolve_project_baseline_reference,
+)
 from app.services.agents.deep_research_graph import (
     DeepResearchGraphState,
     build_academic_deep_research_graph,
@@ -909,31 +916,38 @@ async def _execute_stage4_wetlab_diff_analysis(
     ticket: ResearchTicket,
     measurements: list[dict[str, Any]],
     experiment_note: str | None = None,
+    experiment_run: ExperimentRun | None = None,
 ) -> None:
-    """Stage 4 Phase B: Compare wet-lab measurements against predictions, prior round, and baseline."""
+    """Stage 4 Phase B: Compare observations against real Stage 2 baseline, prior round, and ledger."""
     round_num = ticket.iteration_round or 1
     objects = await _list_project_research_objects(db, ticket.project_id)
     prior_iterations = [
         o for o in objects if o.type == "experiment_iteration"
     ]
-    prior_best = (
-        prior_iterations[0].content_json.get("best_measured_value", 8.2)
-        if prior_iterations and isinstance(prior_iterations[0].content_json, dict)
-        else 8.2
+    baseline_ref = await resolve_project_baseline_reference(db, ticket.project_id)
+    baseline_val: float | None = (
+        float(baseline_ref["value"])
+        if baseline_ref and baseline_ref.get("value") is not None
+        else None
     )
+    prior_best: float | None = None
+    if prior_iterations and isinstance(prior_iterations[0].content_json, dict):
+        raw_prior = prior_iterations[0].content_json.get("best_measured_value")
+        try:
+            prior_best = float(raw_prior) if raw_prior is not None else None
+        except (TypeError, ValueError):
+            prior_best = None
+    if prior_best is None:
+        prior_best = baseline_val
 
     comparison_rows: list[dict[str, Any]] = []
     numeric_measured: list[float] = []
     best_sample = measurements[0]["sample_id"] if measurements else f"R{round_num}-CAND-01"
-    best_val = 8.0
+    best_val: float | None = None
 
     for item in measurements:
         pred_raw = item.get("predicted_value")
         meas_raw = item.get("measured_value")
-        try:
-            pred_num = float(pred_raw) if pred_raw not in (None, "") else None
-        except (TypeError, ValueError):
-            pred_num = None
         try:
             meas_num = float(meas_raw) if meas_raw not in (None, "") else None
         except (TypeError, ValueError):
@@ -941,20 +955,27 @@ async def _execute_stage4_wetlab_diff_analysis(
 
         if meas_num is not None and not str(item.get("sample_id", "")).startswith("CTRL"):
             numeric_measured.append(meas_num)
-            if len(numeric_measured) == 1 or meas_num < best_val:
+            if best_val is None or meas_num < best_val:
                 best_val = meas_num
                 best_sample = str(item.get("sample_id"))
 
-        delta_vs_baseline = (
-            f"{round((8.2 - meas_num) / 8.2 * 100, 1)}% improvement vs BL"
-            if meas_num is not None
-            else "Compared qualitatively"
-        )
-        delta_vs_prev = (
-            f"{round((float(prior_best) - meas_num) / float(prior_best) * 100, 1)}% vs prior round"
-            if meas_num is not None and round_num > 1 and float(prior_best) > 0
-            else ("Baseline reference" if str(item.get("sample_id", "")).startswith("CTRL") else "Initial round")
-        )
+        if meas_num is not None and baseline_val is not None and baseline_val != 0:
+            delta_vs_baseline = (
+                f"{round((baseline_val - meas_num) / abs(baseline_val) * 100, 1)}% vs BL ({baseline_val})"
+            )
+        elif meas_num is not None:
+            delta_vs_baseline = "No numeric Stage 2 baseline"
+        else:
+            delta_vs_baseline = "Compared qualitatively"
+
+        if meas_num is not None and round_num > 1 and prior_best is not None and prior_best != 0:
+            delta_vs_prev = (
+                f"{round((prior_best - meas_num) / abs(prior_best) * 100, 1)}% vs prior round"
+            )
+        elif str(item.get("sample_id", "")).startswith("CTRL"):
+            delta_vs_prev = "Baseline reference"
+        else:
+            delta_vs_prev = "Initial round"
 
         comparison_rows.append(
             {
@@ -969,15 +990,30 @@ async def _execute_stage4_wetlab_diff_analysis(
             }
         )
 
-    if numeric_measured:
+    run_ref = build_short_ref(experiment_run) if experiment_run is not None else None
+    run_anomalies = list(experiment_run.anomalies_json or []) if experiment_run is not None else []
+    comparison_bundle = (
+        await compare_experiment_runs(db, project_id=ticket.project_id)
+        if experiment_run is not None
+        else None
+    )
+
+    if numeric_measured and best_val is not None:
+        bl_text = f"baseline {baseline_val}" if baseline_val is not None else "no numeric Stage 2 baseline"
+        prior_text = f"prior round {prior_best}" if prior_best is not None else "no prior round"
+        ref_suffix = f" [{run_ref}]" if run_ref else ""
         key_insight_text = (
-            f"Candidate scheme {best_sample} achieved {best_val} in empirical validation "
-            f"(vs. baseline 8.2 and prior round {prior_best}), confirming the Stage 3 hypothesis."
+            f"Candidate scheme {best_sample} recorded {best_val}{ref_suffix} "
+            f"(compared against {bl_text} and {prior_text})."
         )
-        observed_desc = f"Observed: **{best_val}** vs. Baseline **8.2**"
+        observed_desc = (
+            f"Observed: **{best_val}** vs. Baseline **{baseline_val}**"
+            if baseline_val is not None
+            else f"Observed: **{best_val}**"
+        )
         summary_desc = (
-            f"Round {round_num} validation results compared against expected values, prior round, and baseline. "
-            f"Best scheme: {best_sample} ({best_val}). Ready for review."
+            f"Round {round_num} observations logged{ref_suffix}. "
+            f"Best recorded scheme: {best_sample} ({best_val}). Ready for review."
         )
     else:
         key_insight_text = (
@@ -995,8 +1031,15 @@ async def _execute_stage4_wetlab_diff_analysis(
         "best_sample_id": best_sample,
         "best_measured_value": best_val,
         "prior_round_best": prior_best,
-        "delta_vs_prior_round": round(best_val - float(prior_best), 2),
-        "baseline_value": 8.2,
+        "delta_vs_prior_round": (
+            round(best_val - prior_best, 4)
+            if best_val is not None and prior_best is not None
+            else None
+        ),
+        "baseline_value": baseline_val,
+        "experiment_run_id": experiment_run.id if experiment_run is not None else None,
+        "experiment_short_ref": run_ref,
+        "anomalies_count": len(run_anomalies),
         "key_insight": key_insight_text,
         "recommended_next_direction": (
             f"Option 1: Confirm milestone verified to enter Paper Writing (Stage 5); "
@@ -1013,7 +1056,10 @@ async def _execute_stage4_wetlab_diff_analysis(
             "experimental_setup": {
                 "baseline": b.title or f"Baseline {idx}",
                 "dataset": "Project Reference Corpus",
-                "metrics": str((b.content_json or {}).get("claimed_metric") or "8.2 reference"),
+                "metrics": str(
+                    (b.content_json or {}).get("claimed_metric")
+                    or (f"{baseline_val} reference" if baseline_val is not None else "Not reported")
+                ),
             },
         }
         for idx, b in enumerate(baselines[:3], start=1)
@@ -1024,7 +1070,7 @@ async def _execute_stage4_wetlab_diff_analysis(
             "experimental_setup": {
                 "baseline": "Reference Baseline",
                 "dataset": "Standard Benchmark",
-                "metrics": "8.2 reference",
+                "metrics": f"{baseline_val} reference" if baseline_val is not None else "Not reported",
             },
         }
     ]
@@ -1056,15 +1102,27 @@ async def _execute_stage4_wetlab_diff_analysis(
             "stage": "experiment_iteration",
             "agent_role": "Data Agent",
             "round": round_num,
+            "experiment_run_id": experiment_run.id if experiment_run is not None else None,
+            "experiment_short_ref": run_ref,
             "best_sample_id": best_sample,
             "best_measured_value": best_val,
             "comparison_rows": comparison_rows,
             "diff_summary": diff_summary,
+            "anomalies": run_anomalies,
             "python_script": data_cross_val.get("python_script") if data_cross_val else None,
             "chart_svg": data_cross_val.get("chart_svg") if data_cross_val else None,
             "sota_analysis": data_cross_val.get("sota_analysis") if data_cross_val else None,
         },
     }
+
+    grounded_tables = (
+        {
+            "markdown": comparison_bundle.markdown_table,
+            "latex": comparison_bundle.latex_table,
+        }
+        if comparison_bundle is not None
+        else None
+    )
 
     ticket.attention_json = None
     ticket.report_state = "ready"
@@ -1087,6 +1145,9 @@ async def _execute_stage4_wetlab_diff_analysis(
         "data_cross_validation": data_cross_val,
         "agent_trace": data_trace,
         "checkpoint_stage": "checkpoint_2_data_validation",
+        "experiment_run_id": experiment_run.id if experiment_run is not None else None,
+        "anomalies": run_anomalies,
+        "grounded_tables": grounded_tables,
     }
     ticket.execution_log_json = [
         *(ticket.execution_log_json or []),
@@ -1477,10 +1538,18 @@ async def define_project_research_question(
     ]
     if body.sub_questions:
         content_lines.append("Sub-questions: " + "; ".join(body.sub_questions))
+    if body.hypotheses:
+        content_lines.append("Hypotheses: " + "; ".join(body.hypotheses))
+    if body.expected_contributions:
+        content_lines.append("Expected Contributions: " + "; ".join(body.expected_contributions))
     if criteria_list:
         content_lines.append("Success / Verification Criteria: " + "; ".join(criteria_list))
     if body.constraints:
         content_lines.append("Scope & Conditions: " + "; ".join(body.constraints))
+    if body.risks:
+        content_lines.append("Risks: " + "; ".join(body.risks))
+    if body.plan_b:
+        content_lines.append(f"Plan B: {body.plan_b}")
 
     sources_summary = await _collect_project_sources_summary(db, project_id, user)
     existing_objs = await _list_project_research_objects(db, project_id)
@@ -1512,6 +1581,10 @@ async def define_project_research_question(
         "theme": body.theme,
         "question": body.question,
         "sub_questions": body.sub_questions,
+        "hypotheses": body.hypotheses,
+        "expected_contributions": body.expected_contributions,
+        "risks": body.risks,
+        "plan_b": body.plan_b,
         "success_criteria": criteria_list,
         "target_metrics": metrics_dump,
         "constraints": body.constraints,
@@ -2020,9 +2093,20 @@ async def upload_ticket_wetlab_results(
     """Receive wet-lab experimental results on a Ticket and run cross-iteration diff."""
     round_num = ticket.iteration_round or 1
     measurements = _parse_wetlab_measurements(body, round_num)
+    experiment_run = await record_experiment_run_from_wetlab(
+        db,
+        ticket=ticket,
+        user=user,
+        measurements=measurements,
+        experiment_note=body.experiment_note,
+    )
     ticket.mandate_json = {**(ticket.mandate_json or {}), "empirical_observations": {
-        "uploaded_by": user.id, "uploaded_at": _now_iso(), "observations": measurements,
+        "uploaded_by": user.id,
+        "uploaded_at": _now_iso(),
+        "observations": measurements,
         "note": body.experiment_note,
+        "experiment_run_id": experiment_run.id,
+        "experiment_short_ref": build_short_ref(experiment_run),
     }}
 
     messages = list(ticket.thread_messages_json or [])
@@ -2064,6 +2148,7 @@ async def upload_ticket_wetlab_results(
         ticket=ticket,
         measurements=measurements,
         experiment_note=body.experiment_note,
+        experiment_run=experiment_run,
     )
 
     messages.append(

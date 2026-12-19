@@ -1,5 +1,5 @@
-import { CopyOutlined, DeleteOutlined, HighlightOutlined } from '@ant-design/icons';
-import { Button, Empty, Input, Popover, Spin, Typography, message } from 'antd';
+import { BulbOutlined, CopyOutlined, DeleteOutlined, HighlightOutlined } from '@ant-design/icons';
+import { Button, Empty, Form, Input, Modal, Popover, Select, Spin, Tooltip, Typography, message } from 'antd';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -98,6 +98,15 @@ export default function PdfTextAnnotationReader({ sourceId }: PdfTextAnnotationR
   const [saving, setSaving] = useState(false);
   const [activeAnnotationKey, setActiveAnnotationKey] = useState<string | null>(null);
   const [deleteConfirmationKey, setDeleteConfirmationKey] = useState<string | null>(null);
+  const [promoteAnnotation, setPromoteAnnotation] = useState<SourceAnnotation | null>(null);
+  const [promoteProjects, setPromoteProjects] = useState<{ id: string; name: string }[]>([]);
+  const [promoting, setPromoting] = useState(false);
+  const [promoteForm] = Form.useForm<{
+    project_id: string;
+    target_type: 'hypothesis' | 'baseline_scheme' | 'experiment_idea';
+    title: string;
+    rationale?: string;
+  }>();
   const [deletingAnnotationId, setDeletingAnnotationId] = useState<string | null>(null);
 
   const loadReaderData = useCallback(async () => {
@@ -209,6 +218,45 @@ export default function PdfTextAnnotationReader({ sourceId }: PdfTextAnnotationR
     }
   }, [messageApi, sourceId, t]);
 
+  const openPromoteModal = useCallback((annotation: SourceAnnotation) => {
+    setActiveAnnotationKey(null);
+    setPromoteAnnotation(annotation);
+    promoteForm.setFieldsValue({
+      target_type: 'hypothesis',
+      title: (annotation.note || annotation.selected_text).slice(0, 140),
+      rationale: annotation.note || '',
+    });
+    if (promoteProjects.length === 0) {
+      apiClient
+        .get<{ id: string; name: string }[]>('/projects', { params: { scope: 'joined' } })
+        .then((res) => setPromoteProjects(res.data))
+        .catch(() => setPromoteProjects([]));
+    }
+  }, [promoteForm, promoteProjects.length]);
+
+  const handlePromoteSubmit = async (values: {
+    project_id: string;
+    target_type: 'hypothesis' | 'baseline_scheme' | 'experiment_idea';
+    title: string;
+    rationale?: string;
+  }) => {
+    if (!promoteAnnotation) return;
+    setPromoting(true);
+    try {
+      await apiClient.post(
+        `/sources/${sourceId}/annotations/${promoteAnnotation.id}/promote`,
+        values,
+      );
+      messageApi.success(t('library.annotations.promoteSuccess'));
+      setPromoteAnnotation(null);
+      promoteForm.resetFields();
+    } catch {
+      messageApi.error(t('library.annotations.promoteFailed'));
+    } finally {
+      setPromoting(false);
+    }
+  };
+
   const renderAnnotationNote = useCallback((annotation: SourceAnnotation, annotationKey: string) => (
     <div className="pdf-reader-note-popover">
       {annotation.note ? (
@@ -225,6 +273,15 @@ export default function PdfTextAnnotationReader({ sourceId }: PdfTextAnnotationR
         <Typography.Text type="secondary">
           {new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' }).format(new Date(annotation.created_at))}
         </Typography.Text>
+        <Tooltip title={t('library.annotations.promoteBtn')}>
+          <Button
+            aria-label={t('library.annotations.promoteBtn')}
+            icon={<BulbOutlined />}
+            onClick={() => openPromoteModal(annotation)}
+            size="small"
+            type="text"
+          />
+        </Tooltip>
         {annotation.can_delete && deleteConfirmationKey !== annotationKey ? (
           <Button
             aria-label={t('common.delete')}
@@ -257,7 +314,7 @@ export default function PdfTextAnnotationReader({ sourceId }: PdfTextAnnotationR
         </div>
       ) : null}
     </div>
-  ), [deleteAnnotation, deleteConfirmationKey, deletingAnnotationId, t]);
+  ), [deleteAnnotation, deleteConfirmationKey, deletingAnnotationId, openPromoteModal, t]);
 
   const renderedText = useMemo(() => {
     if (!text) return null;
@@ -375,6 +432,61 @@ export default function PdfTextAnnotationReader({ sourceId }: PdfTextAnnotationR
           ) : null}
         </>
       )}
+      <Modal
+        title={t('library.annotations.promoteModalTitle')}
+        open={!!promoteAnnotation}
+        onCancel={() => setPromoteAnnotation(null)}
+        onOk={() => promoteForm.submit()}
+        confirmLoading={promoting}
+        destroyOnHidden
+      >
+        {promoteAnnotation && (
+          <Typography.Paragraph
+            type="secondary"
+            ellipsis={{ rows: 3 }}
+            style={{ fontSize: 12, marginBottom: 12 }}
+          >
+            {`"${promoteAnnotation.selected_text}"`}
+          </Typography.Paragraph>
+        )}
+        <Form form={promoteForm} layout="vertical" onFinish={handlePromoteSubmit}>
+          <Form.Item
+            name="project_id"
+            label={t('library.annotations.promoteTargetProject')}
+            rules={[{ required: true }]}
+          >
+            <Select
+              showSearch
+              optionFilterProp="label"
+              placeholder={t('library.annotations.promoteProjectPlaceholder')}
+              options={promoteProjects.map((p) => ({ value: p.id, label: p.name }))}
+            />
+          </Form.Item>
+          <Form.Item
+            name="target_type"
+            label={t('library.annotations.promoteCardType')}
+            rules={[{ required: true }]}
+          >
+            <Select
+              options={[
+                { value: 'hypothesis', label: t('library.annotations.typeHypothesis') },
+                { value: 'baseline_scheme', label: t('library.annotations.typeBaseline') },
+                { value: 'experiment_idea', label: t('library.annotations.typeExperimentIdea') },
+              ]}
+            />
+          </Form.Item>
+          <Form.Item
+            name="title"
+            label={t('library.annotations.promoteTitleLabel')}
+            rules={[{ required: true }]}
+          >
+            <Input maxLength={160} />
+          </Form.Item>
+          <Form.Item name="rationale" label={t('library.annotations.promoteRationaleLabel')}>
+            <Input.TextArea rows={3} maxLength={2000} />
+          </Form.Item>
+        </Form>
+      </Modal>
     </section>
   );
 }

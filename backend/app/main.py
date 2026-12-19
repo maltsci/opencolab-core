@@ -8,8 +8,10 @@ from app.api.agent_runtime import router as agent_runtime_router
 from app.api.admin import router as admin_router
 from app.api.agents import router as agents_router
 from app.api.auth import router as auth_router
+from app.api.experiment_ledger import router as experiment_ledger_router
 from app.api.health import router as health_router
 from app.api.knowledge_governance import router as knowledge_governance_router
+from app.api.literature_matrix import router as literature_matrix_router
 from app.api.messages import router as messages_router
 from app.api.notes import router as notes_router
 from app.api.notifications import router as notifications_router
@@ -17,6 +19,7 @@ from app.api.orchestration import router as orchestration_router
 from app.api.project_activities import router as project_activities_router
 from app.api.project_plans import router as project_plans_router
 from app.api.projects import router as projects_router
+from app.api.provenance import router as provenance_router
 from app.api.research_assets import router as research_assets_router
 from app.api.research_directions import (
     relation_router as research_direction_relations_router,
@@ -93,6 +96,9 @@ app.include_router(auth_router, prefix=api)
 app.include_router(admin_router, prefix=api)
 app.include_router(projects_router, prefix=api)
 app.include_router(superagent_router, prefix=api)
+app.include_router(experiment_ledger_router, prefix=api)
+app.include_router(literature_matrix_router, prefix=api)
+app.include_router(provenance_router, prefix=api)
 app.include_router(project_plans_router, prefix=api)
 app.include_router(project_activities_router, prefix=api)
 app.include_router(sessions_router, prefix=api)

@@ -1,3 +1,4 @@
+from datetime import UTC, datetime
 import logging
 from pathlib import Path
 
@@ -22,6 +23,8 @@ from app.models.source import (
     SourceShare,
     WorkspaceSource,
 )
+from app.models.research_asset import ResearchAsset
+from app.models.research_object import ResearchObject
 from app.models.source_annotation import SourceAnnotation
 from app.models.session import Session
 from app.models.trace import SourceExtraction
@@ -39,6 +42,8 @@ from app.schemas.source import (
     ZipUploadResponse,
 )
 from app.schemas.source_annotation import (
+    AnnotationPromoteRequest,
+    AnnotationPromoteResponse,
     SourceAnnotationCreate,
     SourceAnnotationResponse,
 )
@@ -46,6 +51,7 @@ from app.services.source_group_service import resolve_leaf_sources, validate_add
 from app.services.duplicate_upload_service import build_duplicate_upload_info
 from app.services.file_storage import compute_file_hash, resolve_file_path, save_file
 from app.services.research_asset_service import (
+    materialize_research_object_asset,
     materialize_source_asset,
     sync_source_share_to_asset,
 )
@@ -460,6 +466,109 @@ async def delete_source_annotation(
     await db.delete(annotation)
     await db.commit()
     return None
+
+
+@router.post(
+    "/sources/{source_id}/annotations/{annotation_id}/promote",
+    response_model=AnnotationPromoteResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def promote_source_annotation(
+    source_id: str,
+    annotation_id: str,
+    body: AnnotationPromoteRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Promote an authorized reader annotation into a project ResearchObject with full provenance."""
+    await _ensure_source_preview_access(source_id, user, db)
+    await _get_project_for_user(body.project_id, user.id, db)
+
+    annotation = await db.scalar(
+        select(SourceAnnotation).where(
+            SourceAnnotation.id == annotation_id,
+            SourceAnnotation.source_id == source_id,
+        )
+    )
+    if annotation is None:
+        raise HTTPException(status_code=404, detail="Annotation not found")
+
+    source = await db.get(Source, source_id)
+    source_asset = await db.scalar(
+        select(ResearchAsset).where(
+            ResearchAsset.source_id == source_id,
+            ResearchAsset.deleted_at.is_(None),
+        )
+    )
+
+    default_title = (
+        (annotation.note or "").strip()
+        or annotation.selected_text.strip()
+    )
+    title = (body.title or default_title).strip()[:160] or f"Promoted {body.target_type}"
+    rationale = (body.rationale or annotation.note or "").strip()
+
+    provenance = {
+        "source_id": source_id,
+        "source_name": (source_asset.title if source_asset else None)
+        or (source.name if source else source_id),
+        "source_asset_id": source_asset.id if source_asset else None,
+        "source_revision_id": source_asset.current_revision_id if source_asset else None,
+        "annotation_id": annotation.id,
+        "start_offset": annotation.start_offset,
+        "end_offset": annotation.end_offset,
+        "quote": annotation.selected_text,
+        "annotation_note": annotation.note,
+        "promoted_by": user.id,
+        "promoted_at": datetime.now(UTC).isoformat(),
+    }
+
+    content_parts = [f"Source quote: \"{annotation.selected_text}\""]
+    if rationale:
+        content_parts.append(f"Rationale: {rationale}")
+
+    obj = ResearchObject(
+        type=body.target_type,
+        title=title,
+        content="\n\n".join(content_parts),
+        content_json={
+            "project_id": body.project_id,
+            "target_type": body.target_type,
+            "rationale": rationale or None,
+            "provenance": provenance,
+        },
+        created_by=user.id,
+    )
+    db.add(obj)
+    await db.flush()
+
+    asset = await materialize_research_object_asset(
+        db=db,
+        research_object=obj,
+        owner_id=user.id,
+        origin_project_id=body.project_id,
+        origin_session_id=None,
+        visibility_scope="project",
+        link_type="output",
+    )
+    await log_activity(
+        db,
+        project_id=body.project_id,
+        actor_id=user.id,
+        action="annotation_promoted",
+        target_type="research_object",
+        target_id=obj.id,
+        target_title=title,
+    )
+    await db.commit()
+    return AnnotationPromoteResponse(
+        research_object_id=obj.id,
+        asset_id=asset.id,
+        project_id=body.project_id,
+        target_type=body.target_type,
+        title=title,
+        provenance=provenance,
+    )
 
 
 @router.get("/sources/{source_id}/file")

@@ -5,6 +5,7 @@ from app.models.asset_revision import AssetContentMember, AssetRevision
 from app.models.bibliographic_metadata import BibliographicMetadataCache
 from app.models.data_asset import DataAsset
 from app.models.data_use_agreement import DataUseAgreement
+from app.models.experiment_run import ExperimentRun
 from app.models.llm_key import LLMKey
 from app.models.llm_profile import LLMProfile
 from app.models.message import Message
@@ -71,6 +72,7 @@ __all__ = [
     "BibliographicMetadataCache",
     "DataAsset",
     "DataUseAgreement",
+    "ExperimentRun",
     "User",
     "Workspace",
     "Project",
