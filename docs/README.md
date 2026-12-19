@@ -30,6 +30,12 @@ For current authorization behavior, also consult the module guide and security c
 
 A running FastAPI service exposes Swagger UI at `/docs`, ReDoc at `/redoc`, and its schema at `/openapi.json`. Application routes use `/api/v1`; see [`backend/app/main.py`](../backend/app/main.py) for router registration. Default Compose API address: [http://localhost:8431/docs](http://localhost:8431/docs).
 
+## Research execution and evolution
+
+- [Baseline execution](baseline-execution.md) (Stage 2 evidence contract).
+- [Research stage execution](research-stage-execution.md) (Stages 3 and 5 innovation, feasibility and manuscript execution).
+- [Full-lifecycle research assistant evolution roadmap](research-lifecycle-roadmap.md) / [Chinese](research-lifecycle-roadmap.zh-CN.md) (future roadmap; see also [`TODOS.md`](../TODOS.md)).
+
 ## Design archive
 
 [`superpowers/specs/`](superpowers/specs/) and [`superpowers/plans/`](superpowers/plans/) retain product proposals and implementation plans. They help explain decisions but are not current user or operator instructions. Task handoff and acceptance documents in this directory likewise retain their original scope. Resolve discrepancies against current code, the module guide, and the recorded workflow version of a run.
