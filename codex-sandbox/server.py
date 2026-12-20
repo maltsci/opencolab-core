@@ -18,6 +18,7 @@ SANDBOX_API_KEY = os.environ.get("SANDBOX_API_KEY", "").strip()
 DEFAULT_WORKDIR = os.environ.get("CODEX_WORKDIR", "/workspace").strip() or "/workspace"
 DEFAULT_SANDBOX = os.environ.get("CODEX_DEFAULT_SANDBOX", "workspace-write").strip() or "workspace-write"
 DEFAULT_TIMEOUT = int(os.environ.get("CODEX_RUN_TIMEOUT_SECONDS", "1800"))
+STDOUT_READ_CHUNK_BYTES = 65536
 # Wire protocol used when talking to an OpenAI-compatible api_base. Some
 # gateways (e.g. LiteLLM proxies) cannot sustain Responses-API streaming;
 # set CODEX_WIRE_API=chat there to fall back to Chat Completions.
@@ -150,6 +151,45 @@ def _build_codex_exec_command(
     ]
 
 
+async def _stream_stdout_lines(
+    stream: asyncio.StreamReader,
+    progress_path: Path,
+    stdout_lines: list[str],
+    *,
+    chunk_size: int = STDOUT_READ_CHUNK_BYTES,
+) -> None:
+    """Read newline-delimited UTF-8 lines of arbitrary length from a subprocess pipe.
+
+    Avoids asyncio.StreamReader.readline()'s 64 KiB limit, which raises ValueError
+    when Codex emits large JSONL events (for example, tool outputs reading full
+    evidence files).
+    """
+    pending = bytearray()
+    with progress_path.open("w", encoding="utf-8") as handle:
+        while True:
+            chunk = await stream.read(chunk_size)
+            if not chunk:
+                break
+            start = 0
+            while True:
+                newline_idx = chunk.find(b"\n", start)
+                if newline_idx == -1:
+                    pending.extend(chunk[start:])
+                    break
+                pending.extend(chunk[start : newline_idx + 1])
+                text = pending.decode("utf-8", errors="replace")
+                pending.clear()
+                stdout_lines.append(text)
+                handle.write(text)
+                handle.flush()
+                start = newline_idx + 1
+        if pending:
+            text = pending.decode("utf-8", errors="replace")
+            stdout_lines.append(text)
+            handle.write(text)
+            handle.flush()
+
+
 @app.get("/health")
 async def health(authorization: str | None = Header(default=None)):
     _require_auth(authorization)
@@ -207,17 +247,6 @@ async def run_codex(
     progress_path = Path(workdir) / "progress.jsonl"
     stdout_lines: list[str] = []
 
-    async def _pump_stdout() -> None:
-        with progress_path.open("w", encoding="utf-8") as handle:
-            while True:
-                line = await proc.stdout.readline()
-                if not line:
-                    break
-                text = line.decode("utf-8", errors="replace")
-                stdout_lines.append(text)
-                handle.write(text)
-                handle.flush()
-
     stderr_chunks: list[bytes] = []
 
     async def _read_stderr() -> None:
@@ -225,12 +254,18 @@ async def run_codex(
 
     try:
         await asyncio.wait_for(
-            asyncio.gather(_pump_stdout(), _read_stderr(), proc.wait()),
+            asyncio.gather(
+                _stream_stdout_lines(proc.stdout, progress_path, stdout_lines),
+                _read_stderr(),
+                proc.wait(),
+            ),
             timeout=DEFAULT_TIMEOUT,
         )
     except asyncio.TimeoutError as exc:
-        proc.kill()
-        await proc.wait()
+        if proc.returncode is None:
+            with contextlib.suppress(ProcessLookupError):
+                proc.kill()
+            await proc.wait()
         logger.error(
             "codex run timed out after %ss: workdir=%s model=%s",
             DEFAULT_TIMEOUT,
@@ -238,6 +273,13 @@ async def run_codex(
             body.model,
         )
         raise HTTPException(status_code=504, detail="codex run timed out") from exc
+    except BaseException:
+        if proc.returncode is None:
+            with contextlib.suppress(ProcessLookupError):
+                proc.kill()
+            with contextlib.suppress(Exception):
+                await proc.wait()
+        raise
     finally:
         try:
             content = Path(output_file.name).read_text(encoding="utf-8").strip()
